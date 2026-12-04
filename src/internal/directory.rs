@@ -259,6 +259,11 @@ impl<F> Directory<F> {
             if parent_is_red && node_is_red && validation.is_strict() {
                 malformed!("RB tree has adjacent red nodes");
             }
+            // Siblings out of name order break the tree's order, which the
+            // spec says MUST hold, but some writers break it: a stream renamed
+            // in place keeps the place its old name had. Entries are found by
+            // name through `name_index`, which visits every entry whatever
+            // their order, so this too is only an error under Strict.
             let left_sibling = dir_entry.left_sibling;
             if left_sibling != consts::NO_STREAM {
                 if left_sibling as usize >= self.dir_entries.len() {
@@ -272,6 +277,7 @@ impl<F> Directory<F> {
                 let entry = &self.dir_entry(left_sibling);
                 if internal::path::compare_names(&entry.name, &dir_entry.name)
                     != Ordering::Less
+                    && validation.is_strict()
                 {
                     malformed!(
                         "name ordering, {:?} vs {:?}",
@@ -292,6 +298,7 @@ impl<F> Directory<F> {
                 let entry = &self.dir_entry(right_sibling);
                 if internal::path::compare_names(&dir_entry.name, &entry.name)
                     != Ordering::Less
+                    && validation.is_strict()
                 {
                     malformed!(
                         "name ordering, {:?} vs {:?}",
@@ -965,6 +972,36 @@ mod tests {
         );
         assert!(directory.stream_id_for_name_chain(&["b"]).is_some());
         assert_eq!(directory.stream_id_for_name_chain(&["a"]), Some(2));
+    }
+
+    /// "b" at the top of the sibling tree with "c" to its left, where a
+    /// name sorting after it belongs on its right.
+    fn make_entries_out_of_name_order() -> Vec<DirEntry> {
+        let mut root_entry = DirEntry::empty_root_entry();
+        root_entry.child = 1;
+        let mut top = DirEntry::new("b", ObjType::Stream, Timestamp::zero());
+        top.color = Color::Black;
+        top.left_sibling = 2;
+        let mut left = DirEntry::new("c", ObjType::Stream, Timestamp::zero());
+        left.color = Color::Black;
+        vec![root_entry, top, left]
+    }
+
+    #[test]
+    #[should_panic(expected = "Malformed directory (name ordering")]
+    fn siblings_out_of_name_order_strict() {
+        make_directory(make_entries_out_of_name_order(), Validation::Strict);
+    }
+
+    #[test]
+    fn siblings_out_of_name_order_permissive() {
+        let directory = make_directory(
+            make_entries_out_of_name_order(),
+            Validation::Permissive,
+        );
+        assert_eq!(directory.stream_id_for_name_chain(&["b"]), Some(1));
+        assert_eq!(directory.stream_id_for_name_chain(&["c"]), Some(2));
+        assert_eq!(directory.stream_id_for_name_chain(&["a"]), None);
     }
 
     #[test]
